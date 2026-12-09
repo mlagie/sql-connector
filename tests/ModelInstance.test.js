@@ -171,10 +171,28 @@ describe("ModelInstance Unit Tests - v2.0.6", () => {
         expect(mockExecute.mock.calls[0][0]).toContain("WHERE `name` = ?");
     });
 
-    test("updateOne() - utilise le tableau original si le tableau de lignes est vide", async () => {
+    test("updateOne() - refuse une mise à jour sans ligne cible", async () => {
         const instance = new ModelInstance("ProjectPipeline", []);
 
-        await expect(instance.updateOne({ status: "patched" })).resolves.toBe(1);
+        await expect(instance.updateOne({ status: "patched" })).rejects.toThrow('A non-empty WHERE filter is required');
+        expect(mockExecute).not.toHaveBeenCalled();
+    });
+
+    test('delete refuse un filtre sans prédicat et lie les données de la ligne', async () => {
+        const metadata = { '>': 5 };
+        const instance = new ModelInstance('users', { metadata });
+        await expect(instance.delete({ where: { NOT: {} } })).rejects.toThrow('A non-empty WHERE filter is required');
+        expect(mockExecute).not.toHaveBeenCalled();
+        mockExecute.mockResolvedValue([{ affectedRows: 1 }]);
+        await instance.delete();
+        expect(mockExecute).toHaveBeenCalledWith('DELETE FROM `users` WHERE `metadata` = ?', [metadata]);
+    });
+
+    test('delete conserve une limite explicite de zéro', async () => {
+        const instance = new ModelInstance('users', { id: 1 });
+        mockExecute.mockResolvedValue([{ affectedRows: 0 }]);
+        await expect(instance.delete({ where: { id: 1 }, limit: 0 })).resolves.toBe(0);
+        expect(mockExecute).toHaveBeenCalledWith('DELETE FROM `users` WHERE `id` = ?\n\nLIMIT ?', [1, 0]);
     });
 
     test("updateOne() - utilise le premier élément du tableau dans le fallback", async () => {
@@ -416,7 +434,7 @@ describe("ModelInstance Unit Tests - v2.0.6", () => {
         mockExecute.mockResolvedValue([{ affectedRows: 1 }]);
 
         await expect(instance.updateOne({ status: "patched" })).rejects.toThrow(
-            "Raw string WHERE clauses are not allowed"
+            "A non-empty WHERE filter is required"
         );
         spy.mockRestore();
     });

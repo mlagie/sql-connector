@@ -89,6 +89,48 @@ describe.each(dialectCases)('Model - $name', ({ name, quote, pool }) => {
         expect(driverMock().mock.calls[0][0]).toContain(`${quote}roles${quote}.${quote}id${quote}`);
     });
 
+    test('find refuse une jointure hors du format prévu et un opérateur inconnu avant le pilote', async () => {
+        const model = new Model('users', { schemaDict: {} });
+        await expect(model.find({ join: { table: 'roles', on: 'users.role_id > roles.id' } }))
+            .rejects.toThrow('Invalid JOIN condition');
+        await expect(model.find({ where: { id: { '>': 1, unknown: 2 } } }))
+            .rejects.toThrow('Unsupported SQL comparison operator');
+        expect(driverMock()).not.toHaveBeenCalled();
+    });
+
+    test('find lie les valeurs du SELECT avant celles du filtre', async () => {
+        const model = new Model('users', { schemaDict: {} });
+        const dialect = getDialect();
+        resolveRows([]);
+        await model.find({ select: [{ count: { name: "O'Reilly" } }], where: { id: 42 } });
+        const [sql, values] = driverMock().mock.calls[0];
+        expect(sql).toContain(`${quote}name${quote} = ${dialect.getPlaceholder(0)}`);
+        expect(sql).toContain(`${quote}id${quote} = ${dialect.getPlaceholder(1)}`);
+        expect(values).toEqual(["O'Reilly", 42]);
+    });
+
+    test('customRequest transmet les valeurs séparément et refuse une liste de paramètres invalide', async () => {
+        const model = new Model('users', { schemaDict: {} });
+        const sql = `SELECT id FROM users WHERE name = ${getDialect().getPlaceholder(0)}`;
+        resolveRows([]);
+        await model.customRequest(sql, ["O'Reilly"]);
+        expect(driverMock()).toHaveBeenCalledWith(sql, ["O'Reilly"]);
+        await expect(model.customRequest(sql, { name: 'Alice' })).rejects.toThrow('array of parameters');
+        expect(driverMock()).toHaveBeenCalledTimes(1);
+    });
+
+    test('delete exige un filtre effectif et transmet ses valeurs au pilote', async () => {
+        const model = new Model('users', { schemaDict: {} });
+        await expect(model.delete({ where: {} })).rejects.toThrow('A non-empty WHERE filter is required');
+        expect(driverMock()).not.toHaveBeenCalled();
+        resolveRows({ affectedRows: 1 }, { rowCount: 1 });
+        await model.delete({ id: 42 });
+        expect(driverMock()).toHaveBeenCalledWith(
+            `DELETE FROM ${quote}users${quote} WHERE ${quote}id${quote} = ${getDialect().getPlaceholder(0)}`,
+            [42]
+        );
+    });
+
     test('count retourne le nombre et les agrégations utilisent le dialecte', async () => {
         const model = new Model('users', { schemaDict: {} });
         resolveRows([{ count: 5 }]);

@@ -1218,7 +1218,9 @@ export class Model<TSchema extends SchemaDict = SchemaDict> {
      * Use this method when a query cannot be represented by
      * the query builder.
      *
-     * @param custom SQL query to execute.
+     * @param custom Trusted SQL text. Use `?` in MySQL or `$1`, `$2`, etc. in PostgreSQL.
+     * @param parameters Values to bind separately, or a legacy error label.
+     * @param errorName Optional error label when providing parameters.
      * @returns Query result.
      *
      * @example
@@ -1229,7 +1231,9 @@ export class Model<TSchema extends SchemaDict = SchemaDict> {
      * ```
      */
     customRequest<TResult extends Record<string, any> = InferSchema<TSchema>>(
-        custom: string
+        custom: string,
+        parameters?: readonly unknown[] | string,
+        errorName?: string
     ): Promise<ModelRecord<TResult> | 0>;
 
     /**
@@ -2240,7 +2244,8 @@ export class ModelInstance<
     /**
      * Executes a custom SQL query associated with this model instance.
      *
-     * @param custom SQL query.
+     * @param custom Trusted SQL text. Use `?` in MySQL or `$1`, `$2`, etc. in PostgreSQL.
+     * @param parameters Values to bind separately.
      * @returns Query result.
      *
      * @example
@@ -2251,7 +2256,8 @@ export class ModelInstance<
      * ```
      */
     customRequest<TResult = any>(
-        custom: string
+        custom: string,
+        parameters?: readonly unknown[]
     ): Promise<TResult>;
 }
 

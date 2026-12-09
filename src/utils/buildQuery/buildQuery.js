@@ -24,7 +24,7 @@ function buildGroupByItem(group) {
     return getDialect().escape(group.trim());
 }
 
-function buildField(field) {
+function buildField(field, values) {
     if (typeof field === 'string') {
         if (field === "*") return "*";
         return getDialect().escape(field);
@@ -43,9 +43,9 @@ function buildField(field) {
     else if (field.distinct)
         sql = `DISTINCT ${getDialect().escape(field.distinct)}`;
     else if (field.count)
-        sql = buildAggregationField("COUNT", field.count);
+        sql = buildAggregationField("COUNT", field.count, values);
     else if (field.max)
-        sql = buildAggregationField("MAX", field.max);
+        sql = buildAggregationField("MAX", field.max, values);
     if (field.as)
         sql += ` AS ${getDialect().escape(field.as)}`;
     else if (field.sum)
@@ -53,27 +53,39 @@ function buildField(field) {
     return sql;
 }
 
-function buildSelect(select = []) {
+function buildSelect(select = [], values = []) {
     if (!select || select.length === 0) {
         return '*';
     }
 
     return select
-        .map(field => buildField(field))
+        .map(field => buildField(field, values))
         .join(',\n');
 }
 
 const COMPARISON_OPERATORS = ["=", "!=", ">", "<", ">=", "<=", "LIKE", "NOT LIKE", "ILIKE", "NOT ILIKE", "IN", "NOT IN", "BETWEEN", "NOT BETWEEN"];
 
+// Keep the documented column-to-column syntax, including dialect-quoted names.
+const JOIN_COLUMN = '(?:[A-Za-z_][A-Za-z0-9_]*|`[A-Za-z_][A-Za-z0-9_]*`|"[A-Za-z_][A-Za-z0-9_]*")';
+const JOIN_EQUALITY = new RegExp(`^\\s*(${JOIN_COLUMN}(?:\\s*\\.\\s*${JOIN_COLUMN})*)\\s*=\\s*(${JOIN_COLUMN}(?:\\s*\\.\\s*${JOIN_COLUMN})*)\\s*$`);
+
+function buildJoinCondition(condition, dialect) {
+    const match = typeof condition === 'string' && JOIN_EQUALITY.exec(condition);
+    if (!match) throw new Error('Invalid JOIN condition. Expected an equality between column names.');
+    const left = dialect.escape(match[1].replace(/["`]/g, ''));
+    const right = dialect.escape(match[2].replace(/["`]/g, ''));
+    return `${left} = ${right}`;
+}
+
 function buildCaseInsensitiveLike(dialect, key, placeholder, negate) {
     return dialect.caseInsensitiveLike(dialect.escape(key), placeholder, negate);
 }
 
-function buildWhere(where, values, offset) {
+function buildWhere(where, values, offset, literalValues = false) {
     const conditions = [];
 
     for (const [key, value] of Object.entries(where)) {
-        if (key === "OR") {
+        if (!literalValues && key === "OR") {
             if (value.length === 0) {
                 throw new Error("OR conditions cannot be empty");
             }
@@ -88,7 +100,7 @@ function buildWhere(where, values, offset) {
             continue;
         }
 
-        if (key === "AND") {
+        if (!literalValues && key === "AND") {
             if (value.length === 0) {
                 throw new Error("AND conditions cannot be empty");
             }
@@ -103,7 +115,7 @@ function buildWhere(where, values, offset) {
             continue;
         }
 
-        if (key === "NOT") {
+        if (!literalValues && key === "NOT") {
             if (!value || typeof value !== "object" || Array.isArray(value)) {
                 throw new Error("NOT condition must be an object");
             }
@@ -112,13 +124,17 @@ function buildWhere(where, values, offset) {
             continue;
         }
 
-        if (value && typeof value === "object" && !Array.isArray(value)) {
+        if (!literalValues && value && typeof value === "object" && !Array.isArray(value)) {
             const operators = Object.keys(value);
 
             const isOperatorObject = operators.some((op) => COMPARISON_OPERATORS.includes(op));
 
             if (isOperatorObject) {
                 const dialect = getDialect();
+
+                if (!operators.every(operator => COMPARISON_OPERATORS.includes(operator))) {
+                    throw new Error('Unsupported SQL comparison operator.');
+                }
 
                 for (const [operator, operatorValue] of Object.entries(value)) {
                     if (operator === "IN" || operator === "NOT IN") {
@@ -171,7 +187,7 @@ function buildWhere(where, values, offset) {
  * @param {number} [valueOffset=0] Décalage d'index pour les placeholders (utile quand des valeurs ont déjà été liées avant le WHERE, ex: SET d'un UPDATE)
  * @returns {Object} Un objet contenant la chaîne SQL générée et le tableau des valeurs { sql, values }
  */
-function buildQueryParts(options, valueOffset = 0) {
+function buildQueryParts(options, valueOffset = 0, strictLimit = false) {
     const parts = [];
     const values = [];
 
@@ -205,7 +221,7 @@ function buildQueryParts(options, valueOffset = 0) {
         parts.push(`ORDER BY ${order.join(', ')}`);
     }
 
-    if (options.limit) {
+    if (options.limit || (strictLimit && options.limit !== undefined)) {
         if (!Number.isInteger(options.limit) || options.limit < 0) {
             throw new Error("Invalid LIMIT value");
         }
@@ -229,4 +245,26 @@ function buildQueryParts(options, valueOffset = 0) {
     };
 }
 
-module.exports = { buildQueryParts, buildSelect };
+function buildMutationWhere(where, offset = 0, literalValues = false) {
+    if (!where || typeof where !== 'object' || Array.isArray(where)) {
+        throw new Error('A non-empty WHERE filter is required for this operation.');
+    }
+    const values = [];
+    const predicate = buildWhere(where, values, offset, literalValues);
+    if (!predicate) throw new Error('A non-empty WHERE filter is required for this operation.');
+    return { sql: `WHERE ${predicate}`, values };
+}
+
+function buildDeleteWhere(filter) {
+    if (!Object.hasOwn(filter ?? {}, 'where')) return buildMutationWhere(filter);
+
+    const { where, ...options } = filter;
+    const predicate = buildMutationWhere(where);
+    const optionsPart = buildQueryParts(options, predicate.values.length, true);
+    return {
+        sql: [predicate.sql, optionsPart.sql].filter(Boolean).join('\n\n'),
+        values: [...predicate.values, ...optionsPart.values]
+    };
+}
+
+module.exports = { buildDeleteWhere, buildJoinCondition, buildMutationWhere, buildQueryParts, buildSelect };

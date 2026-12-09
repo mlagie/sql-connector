@@ -22,17 +22,16 @@ describe("runtime dialects", () => {
         expect(mysqlDialect.escape("users.id")).toBe("`users`.`id`");
         expect(mysqlDialect.escape("*")).toBe("*");
         expect(mysqlDialect.escapeIdentifierList(["id", "name"])).toBe("id, name");
-        expect(mysqlDialect.escapeValue("O'Reilly")).toContain("O\\'Reilly");
+        expect(mysqlDialect.escapeSchemaLiteral("O'Reilly")).toBe("'O''Reilly'");
+        expect(() => mysqlDialect.escapeSchemaLiteral('path\\item')).toThrow('backslashes');
         expect(mysqlDialect.getPlaceholder()).toBe("?");
         expect(() => mysqlDialect.escape("bad-name")).toThrow("Invalid SQL identifier");
 
         setGlobalDialect("postgres");
         const postgresDialect = getDialect();
         expect(postgresDialect.escape("users.id")).toBe('"users"."id"');
-        expect(postgresDialect.escapeValue(null)).toBe("NULL");
-        expect(postgresDialect.escapeValue(4)).toBe("4");
-        expect(postgresDialect.escapeValue(true)).toBe("TRUE");
-        expect(postgresDialect.escapeValue("O'Reilly")).toBe("'O''Reilly'");
+        expect(postgresDialect.escapeSchemaLiteral("O'Reilly")).toBe("'O''Reilly'");
+        expect(postgresDialect.escapeSchemaLiteral('path\\item').trim()).toBe("E'path\\\\item'");
         expect(postgresDialect.getPlaceholder(2)).toBe("$3");
     });
 
@@ -43,12 +42,12 @@ describe("runtime dialects", () => {
             [null, undefined, "DEFAULT NULL"],
             [() => 7, "int", "DEFAULT 7"],
             [() => new Date("2024-01-02T03:04:05Z"), "date", "DEFAULT CURRENT_TIMESTAMP"],
-            [new Date("2024-01-02T03:04:05Z"), undefined, 'DEFAULT "2024-01-02 03:04:05"'],
+            [new Date("2024-01-02T03:04:05Z"), undefined, "DEFAULT '2024-01-02 03:04:05'"],
             ["now()", undefined, "DEFAULT CURRENT_TIMESTAMP"],
-            ["O'Reilly", undefined, 'DEFAULT "O\'Reilly"'],
+            ["O'Reilly", undefined, "DEFAULT 'O''Reilly'"],
             [3n, undefined, "DEFAULT 3"],
             [true, undefined, "DEFAULT 1"],
-            [{ active: true }, undefined, 'DEFAULT "{""active"":true}"']
+            [{ active: true }, undefined, `DEFAULT '{"active":true}'`]
         ];
         for (const [value, type, expected] of mysqlDefaults) {
             expect(mysqlDialect.formatDefaultSql(value, type)).toBe(expected);
@@ -82,7 +81,7 @@ describe("runtime dialects", () => {
         expect(postgresDialect.countKey({ count: 2 })).toBe(2);
 
         const query = jest.fn().mockResolvedValue({ rows: [{ id: 1 }], rowCount: 1 });
-        const rows = await postgresDialect.execute({ query }, "SELECT ?", [1]);
+        const rows = await postgresDialect.execute({ query }, "SELECT $1", [1]);
         expect(query).toHaveBeenCalledWith("SELECT $1", [1]);
         expect(rows[0]).toEqual({ id: 1 });
         expect(rows.rowCount).toBe(1);
@@ -93,7 +92,7 @@ describe("runtime dialects", () => {
     test("covers runtime fallback branches", async () => {
         const mysqlDialect = getDialect();
         expect(mysqlDialect.formatDefaultSql(false)).toBe("DEFAULT 0");
-        expect(mysqlDialect.formatDefaultSql(Symbol("value"))).toBe('DEFAULT "Symbol(value)"');
+        expect(mysqlDialect.formatDefaultSql(Symbol("value"))).toBe("DEFAULT 'Symbol(value)'");
         const promiseConnection = {
             promise: () => ({ execute: jest.fn().mockResolvedValue([[{ id: 2 }]]) })
         };
@@ -177,13 +176,13 @@ describe("migration dialect implementations", () => {
         const dialect = new MySQLDialect();
         expect(dialect.placeholder()).toBe("?");
         await expect(dialect.execute({
-            query: (sql, values, callback) => callback(null, [{ id: 1 }])
+            execute: (sql, values, callback) => callback(null, [{ id: 1 }])
         }, "SELECT ?", [1])).resolves.toEqual([{ id: 1 }]);
         await expect(dialect.execute({
-            query: (sql, values, callback) => callback(new Error("query failed"))
+            execute: (sql, values, callback) => callback(new Error("query failed"))
         }, "SELECT ?", [1])).rejects.toThrow("query failed");
         await expect(dialect.execute({
-            promise: () => ({ query: jest.fn().mockResolvedValue([[{ id: 2 }]]) })
+            promise: () => ({ execute: jest.fn().mockResolvedValue([[{ id: 2 }]]) })
         }, "SELECT ?", [1])).resolves.toEqual([{ id: 2 }]);
         await expect(dialect.execute({
             promise: () => ({ query: jest.fn().mockResolvedValue([[{ id: 3 }]]) })
@@ -198,6 +197,8 @@ describe("migration dialect implementations", () => {
         expect(dialect.defaultSql(false)).toBe("DEFAULT 0");
         expect(dialect.defaultSql("O'Reilly")).toBe("DEFAULT 'O''Reilly'");
         expect(dialect.defaultSql("CURRENT_DATE")).toBe("DEFAULT CURRENT_DATE");
+        expect(dialect.defaultSql('CURRENT_DATE label')).toBe("DEFAULT 'CURRENT_DATE label'");
+        expect(() => dialect.mapType({ type: 'STRING', length: '20' })).toThrow('Invalid SQL length');
         expect(dialect.defaultSql({ value: 1 })).toContain("DEFAULT");
         const field = { type: "string", length: 20, required: true, default: "x", unique: true, customize: "CHECK (1)" };
         expect(dialect.columnDefinition("name", field)).toContain("`name` VARCHAR(20) NOT NULL");
@@ -230,6 +231,8 @@ describe("migration dialect implementations", () => {
         expect(dialect.defaultSql("O'Reilly")).toBe("DEFAULT 'O''Reilly'");
         expect(dialect.defaultSql({ enabled: true })).toBe("DEFAULT '{\"enabled\":true}'");
         expect(dialect.defaultSql("CURRENT_TIME")).toBe("DEFAULT CURRENT_TIME");
+        expect(dialect.defaultSql('CURRENT_TIME label')).toBe("DEFAULT 'CURRENT_TIME label'");
+        expect(() => dialect.mapType({ type: 'STRING', length: '20' })).toThrow('Invalid SQL length');
         expect(dialect.defaultSql({ value: 1 })).toContain("DEFAULT");
         expect(dialect.columnDefinition("id", { type: "int", primary_key: true, auto_increment: true, customize: "CHECK (id > 0)" })).toContain("CHECK (id > 0)");
         expect(dialect.columnDefinition("name", { type: "string", default: "x", unique: true })).toContain("UNIQUE");

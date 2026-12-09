@@ -235,14 +235,14 @@ describe.each(dialectCases)('Utils - buildQuery.js - $name', ({ name, quote }) =
         test('COUNT conditionnel avec NULL', () => {
             expect(
                 buildSelect([{ count: { truc: null }, as: "total" }])
-            ).toBe(`COUNT(CASE WHEN ${quote}truc${quote} = NULL THEN 1 END) AS ${quote}total${quote}`);
+            ).toBe(`COUNT(CASE WHEN ${quote}truc${quote} IS NULL THEN 1 END) AS ${quote}total${quote}`);
         });
 
-        test('COUNT conditionnel avec NOT NULL', () => {
-            const expectedValue = name === 'mysql' ? "'NOT NULL'" : "'NOT NULL'";
-            expect(
-                buildSelect([{ count: { truc: "NOT NULL" }, as: "total" }])
-            ).toBe(`COUNT(CASE WHEN ${quote}truc${quote} = ${expectedValue} THEN 1 END) AS ${quote}total${quote}`);
+        test('COUNT conditionnel lie la valeur comme paramètre', () => {
+            const values = [];
+            const select = buildSelect([{ count: { truc: "O'Reilly" }, as: "total" }], values);
+            expect(select).toBe(`COUNT(CASE WHEN ${quote}truc${quote} = ${ph(0)} THEN 1 END) AS ${quote}total${quote}`);
+            expect(values).toEqual(["O'Reilly"]);
         });
 
         test('COUNT refuse un nombre', () => {

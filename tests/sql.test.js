@@ -40,14 +40,9 @@ describe('Utils - sql.js (Multi-Dialect)', () => {
             });
         });
 
-        describe('escapeValue', () => {
-            test("Devrait déléguer l'échappement de valeurs de manière sécurisée", () => {
-                if (dialect === 'mysql') {
-                    expect(getDialect().escapeValue("John's")).toBe("'John\\'s'");
-                } else {
-                    expect(getDialect().escapeValue("John's")).toBe("'John''s'");
-                }
-                expect(getDialect().escapeValue(42)).toBe('42');
+        describe('escapeSchemaLiteral', () => {
+            test("Double les apostrophes des valeurs de schéma", () => {
+                expect(getDialect().escapeSchemaLiteral("John's")).toBe("'John''s'");
             });
         });
     });
@@ -92,15 +87,16 @@ describe('Database dialects', () => {
         expect(getDialect().getAffectedRows(null)).toBe(0);
     });
 
-    test('PostgreSQL convertit les placeholders et conserve rowCount', async () => {
+    test('PostgreSQL conserve les paramètres natifs et rowCount', async () => {
         setGlobalDialect('postgres');
         mockPgPool.query.mockResolvedValueOnce({ rows: [{ id: 1 }], rowCount: 1 });
 
-        const rows = await getDialect().execute(mockPgPool, 'SELECT * FROM users WHERE id = ? AND active = ?', [1, true]);
+        const sql = "SELECT '?', id FROM users WHERE id = $1 AND active = $2";
+        const rows = await getDialect().execute(mockPgPool, sql, [1, true]);
         expect([...rows]).toEqual([{ id: 1 }]);
         expect(rows.rowCount).toBe(1);
         expect(mockPgPool.query).toHaveBeenCalledWith(
-            'SELECT * FROM users WHERE id = $1 AND active = $2',
+            sql,
             [1, true]
         );
         expect(getDialect().extractUuid([{ uuid: 'postgres-uuid' }])).toBe('postgres-uuid');
@@ -114,17 +110,12 @@ describe('Database dialects', () => {
         expect(getDialect().getAffectedRows([])).toBe(0);
     });
 
-    test('PostgreSQL conserve une requête sans placeholder et gère les valeurs SQL', async () => {
+    test('PostgreSQL conserve une requête sans placeholder', async () => {
         setGlobalDialect('postgres');
         mockPgPool.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
 
         await expect(getDialect().execute(mockPgPool, 'SELECT 1')).resolves.toHaveLength(0);
         expect(mockPgPool.query).toHaveBeenCalledWith('SELECT 1', []);
-        expect(getDialect().escapeValue(null)).toBe('NULL');
-        expect(getDialect().escapeValue(42)).toBe('42');
-        expect(getDialect().escapeValue(true)).toBe('TRUE');
-        expect(getDialect().escapeValue(false)).toBe('FALSE');
-        expect(getDialect().escapeValue("John's")).toBe("'John''s'");
     });
 
     test.each([
@@ -148,8 +139,7 @@ describe('Database dialects', () => {
     test('les defaults fonctionnels sans type restent des valeurs littérales', () => {
         for (const dialect of ['mysql', 'postgres']) {
             setGlobalDialect(dialect);
-            const expected = dialect === 'mysql' ? 'DEFAULT "value"' : "DEFAULT 'value'";
-            expect(getDialect().formatDefaultSql(() => 'value')).toBe(expected);
+            expect(getDialect().formatDefaultSql(() => 'value')).toBe("DEFAULT 'value'");
         }
     });
 

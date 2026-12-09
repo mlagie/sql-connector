@@ -98,9 +98,9 @@ Drops the model table.
 
 Generates a unique UUID for a column, defaulting to `uuid`.
 
-### `model.customRequest(sql)`
+### `model.customRequest(sql, parameters?)`
 
-Executes trusted raw SQL.
+Executes trusted SQL text. Pass external values in `parameters`, using `?` for MySQL or `$1`, `$2`, and so on for PostgreSQL.
 
 ## ModelInstance
 
@@ -112,9 +112,9 @@ Updates the loaded row, preferring primary-key fields from its schema when avail
 
 Deletes the current row or the supplied filter.
 
-### `instance.customRequest(sql)`
+### `instance.customRequest(sql, parameters?)`
 
-Executes trusted raw SQL and wraps returned data.
+Executes trusted SQL text with bound parameters and wraps returned data.
 
 ### `instance.getRecordData()`
 
