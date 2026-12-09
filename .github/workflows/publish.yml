@@ -48,6 +48,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag_object: ${{ steps.version.outputs.tag_object }}
     permissions:
       contents: write
     steps:
@@ -55,18 +56,41 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 22
-      - name: Lire la version
+      - name: Préparer la version et le tag
         id: version
-        run: echo "version=$(jq -r '.version' package.json)" >> "$GITHUB_OUTPUT"
+        shell: bash
+        run: |
+          version=$(jq -er '.version | strings | select(length > 0)' package.json)
+          test -s "releases/$version.md"
+          tag="v$version"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag --no-sign --annotate "$tag" "$GITHUB_SHA" -m "Release run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT"
+          tag_object=$(git rev-parse "refs/tags/$tag")
+          printf 'version=%s\ntag_object=%s\n' "$version" "$tag_object" >> "$GITHUB_OUTPUT"
       - name: Créer le tag et la release GitHub
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG_OBJECT: ${{ steps.version.outputs.tag_object }}
+        shell: bash
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          gh release create "v$VERSION" \
-            --target "$GITHUB_SHA" \
-            --title "v$VERSION" \
-            --notes-file "releases/$VERSION.md"
+          tag="v$VERSION"
+          tag_ref="refs/tags/$tag"
+          notes=$(mktemp)
+          api_error=$(mktemp)
+          trap 'rm -f "$notes" "$api_error"' EXIT
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > /dev/null 2>"$api_error"; then
+            echo "Une release existe déjà pour $tag." >&2
+            exit 1
+          elif ! grep -Fq '(HTTP 404)' "$api_error"; then
+            cat "$api_error" >&2
+            exit 1
+          fi
+
+          cat "releases/$VERSION.md" > "$notes"
+          printf '\n\n<!-- sql-connector-release:%s -->\n' "$TAG_OBJECT" >> "$notes"
+          git push origin "$tag_ref:$tag_ref"
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes"
 
   publish:
     needs: [release, check_version]
@@ -89,26 +113,56 @@ jobs:
 
   rollback:
     needs: [release, publish]
-    if: ${{ always() && needs.release.result == 'success' && needs.publish.result == 'failure' }}
+    if: >-
+      always() && (needs.release.result == 'failure' ||
+      (needs.release.result == 'success' && needs.publish.result == 'failure'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: 22
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Supprimer la release et le tag si la version n'est pas sur npm
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.release.outputs.version }}
-          PACKAGE: "@mlagie/sql-connector"
+          TAG_OBJECT: ${{ needs.release.outputs.tag_object }}
+        shell: bash
         run: |
-          PUBLISHED=$(npm view "$PACKAGE@$VERSION" version 2>/dev/null || true)
-          if [ -n "$PUBLISHED" ]; then
-            echo "La version $VERSION est déjà sur npm : on ne supprime rien."
+          if [[ -z "$VERSION" || -z "$TAG_OBJECT" ]]; then
+            echo "La préparation du tag n'a pas abouti."
             exit 0
           fi
-          gh release delete "v$VERSION" \
-            --repo "${{ github.repository }}" \
-            --cleanup-tag \
-            --yes
+
+          tag="v$VERSION"
+          tag_ref="refs/tags/$tag"
+          remote_tag=$(git ls-remote --refs origin "$tag_ref" | cut -f 1)
+          if [[ "$remote_tag" != "$TAG_OBJECT" ]]; then
+            echo "Le tag $tag est absent ou appartient à une autre tentative."
+            exit 0
+          fi
+
+          version_path=$(jq -rn --arg version "$VERSION" '$version | @uri')
+          npm_status=$(curl --silent --show-error --retry 2 --connect-timeout 10 --max-time 30 \
+            --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/@mlagie%2fsql-connector/$version_path")
+          case "$npm_status" in
+            200) echo "La version $VERSION est déjà publiée sur npm."; exit 0 ;;
+            404) ;;
+            *) echo "Impossible de vérifier la version sur npm (HTTP $npm_status)." >&2; exit 1 ;;
+          esac
+
+          api_error=$(mktemp)
+          trap 'rm -f "$api_error"' EXIT
+          if release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>"$api_error"); then
+            marker="<!-- sql-connector-release:$TAG_OBJECT -->"
+            if ! jq -e --arg marker "$marker" '(.body // "") | contains($marker)' <<< "$release" > /dev/null; then
+              echo "La release $tag appartient à une autre tentative." >&2
+              exit 1
+            fi
+            release_id=$(jq -er '.id | numbers' <<< "$release")
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$release_id"
+          elif ! grep -Fq '(HTTP 404)' "$api_error"; then
+            cat "$api_error" >&2
+            exit 1
+          fi
+
+          git push --force-with-lease="$tag_ref:$TAG_OBJECT" origin ":$tag_ref"
