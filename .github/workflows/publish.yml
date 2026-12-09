@@ -89,7 +89,7 @@ jobs:
 
   rollback:
     needs: [release, publish]
-    if: ${{ always() && needs.release.result == 'success' && needs.publish.result == 'failure' }}
+    if: ${{ always() && needs.release.outputs.version != '' && (needs.release.result == 'failure' || (needs.release.result == 'success' && needs.publish.result == 'failure')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
