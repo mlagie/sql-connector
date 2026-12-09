@@ -79,13 +79,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org/"
-          scope: "@focus-labs"
+          node-version: "24"
+          package-manager-cache: false
       - run: npm ci
       - run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   rollback:
     needs: [release, publish]
