@@ -32,6 +32,8 @@ describe("runtime dialects", () => {
         expect(postgresDialect.escape("users.id")).toBe('"users"."id"');
         expect(postgresDialect.escapeSchemaLiteral("O'Reilly")).toBe("'O''Reilly'");
         expect(postgresDialect.escapeSchemaLiteral('path\\item').trim()).toBe("E'path\\\\item'");
+        expect(() => postgresDialect.escapeSchemaLiteral('label\0')).toThrow('without NUL characters');
+        expect(() => postgresDialect.escapeSchemaLiteral(1)).toThrow('must be strings');
         expect(postgresDialect.getPlaceholder(2)).toBe("$3");
     });
 
@@ -175,6 +177,11 @@ describe("migration dialect implementations", () => {
     test("maps MySQL types and builds schema SQL", async () => {
         const dialect = new MySQLDialect();
         expect(dialect.placeholder()).toBe("?");
+        const query = jest.fn((sql, values, callback) => callback(null, [{ id: 1 }]));
+        const execute = jest.fn();
+        await expect(dialect.execute({ query, execute }, 'SELECT 1')).resolves.toEqual([{ id: 1 }]);
+        expect(query).toHaveBeenCalledWith('SELECT 1', [], expect.any(Function));
+        expect(execute).not.toHaveBeenCalled();
         await expect(dialect.execute({
             execute: (sql, values, callback) => callback(null, [{ id: 1 }])
         }, "SELECT ?", [1])).resolves.toEqual([{ id: 1 }]);
@@ -230,6 +237,9 @@ describe("migration dialect implementations", () => {
         expect(dialect.defaultSql(true)).toBe("DEFAULT TRUE");
         expect(dialect.defaultSql("O'Reilly")).toBe("DEFAULT 'O''Reilly'");
         expect(dialect.defaultSql({ enabled: true })).toBe("DEFAULT '{\"enabled\":true}'");
+        expect(() => dialect.defaultSql({ toJSON: () => undefined })).toThrow('JSON defaults must be serializable');
+        const invalidJsonDefault = "'unparsed'::jsonb";
+        expect(dialect.normalizeDatabaseDefault(invalidJsonDefault, 'jsonb')).toBe(invalidJsonDefault);
         expect(dialect.defaultSql("CURRENT_TIME")).toBe("DEFAULT CURRENT_TIME");
         expect(dialect.defaultSql('CURRENT_TIME label')).toBe("DEFAULT 'CURRENT_TIME label'");
         expect(() => dialect.mapType({ type: 'STRING', length: '20' })).toThrow('Invalid SQL length');

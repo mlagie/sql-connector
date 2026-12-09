@@ -34,6 +34,24 @@ describe("SchemaDiffer", () => {
         expect(() => new SchemaDiffer().diff(desired, current)).toThrow(/already exists/);
     });
 
+    test('rejects an old table name equal to the target when the table is absent', () => {
+        const desired = { tables: { events: { oldname: 'events', columns: {} } } };
+
+        expect(() => new SchemaDiffer().diff(desired, { tables: {} }))
+            .toThrow("Table 'events' cannot have oldname equal to itself.");
+    });
+
+    test('rejects two target tables claiming the same existing table', () => {
+        const desired = { tables: {
+            events: { oldname: 'old_events', columns: {} },
+            archived_events: { oldname: 'old_events', columns: {} }
+        } };
+        const current = { tables: { old_events: { columns: {} } } };
+
+        expect(() => new SchemaDiffer().diff(desired, current))
+            .toThrow("Table 'old_events' is used by multiple oldname declarations.");
+    });
+
     test("treats PostgreSQL Number primary key identity columns as equivalent", () => {
         const desired = {
             version: 1,
