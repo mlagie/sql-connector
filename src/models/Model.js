@@ -2,9 +2,10 @@ const { logs, error } = require("@mlagie/logger");
 const { sqlTypeMap } = require("../utils/sqlTypeMap");
 const { getConnexion } = require("../db/connexion");
 const { ModelInstance } = require("./ModelInstance");
-const { buildSelect, buildQueryParts } = require("../utils/buildQuery/buildQuery");
+const { buildDeleteWhere, buildJoinCondition, buildSelect, buildQueryParts } = require("../utils/buildQuery/buildQuery");
 const { getSafe, setSafe } = require("../utils/security/safe");
 const { getDialect } = require("../db/dialects");
+const { schemaInteger } = require("../utils/sql");
 const LENGTH_TYPES = new Set(["VARCHAR", "CHAR", "BINARY", "VARBINARY"]);
 
 function getFieldType(field) {
@@ -31,15 +32,15 @@ function getColumnDefinition(fieldName, field) {
 
     let colDef;
     if (Array.isArray(field.enum) && field.enum.length > 0) {
-        const enumValues = field.enum.map(v => `'${v.replace(/'/g, "''")}'`).join(", ");
+        const enumValues = field.enum.map(getDialect().escapeSchemaLiteral).join(", ");
         colDef = `ENUM(${enumValues})`;
     } else if (type === "DECIMAL") {
-        const precision = field.precision > 0 ? field.precision : 10;
-        const scale = field.scale >= 0 ? field.scale : 0;
+        const precision = schemaInteger(field.precision, 10, 'precision');
+        const scale = schemaInteger(field.scale, 0, 'scale', 0);
         colDef = `DECIMAL(${precision}, ${scale})`;
     } else {
         const hasLength = LENGTH_TYPES.has(type) || type === "INT";
-        colDef = getDialect().columnType(type, hasLength ? (field.length > 0 ? field.length : 255) : undefined);
+        colDef = getDialect().columnType(type, hasLength ? schemaInteger(field.length, 255, 'length') : undefined);
     }
 
     if (field.required) colDef += ' NOT NULL';
@@ -163,7 +164,7 @@ class Model {
                 return getColumnDefinition(fieldName, field);
             }
             if (Array.isArray(field.enum) && field.enum.length > 0) {
-                const enumValues = field.enum.map(v => `'${v.replace(/'/g, "''")}'`).join(", ");
+                const enumValues = field.enum.map(getDialect().escapeSchemaLiteral).join(", ");
                 return `${getDialect().escape(fieldName)} ENUM(${enumValues})`;
             }
 
@@ -227,7 +228,7 @@ class Model {
      * Récupère plusieurs entrées de la table correspondante.
      * @param {Object} [options] - Options de configuration de la requête SQL.
      * @param {Array<string|SelectAggregation>} [options.select] - Liste des champs, transformations ou agrégations à retourner.
-     * @param {Object|string} [options.where] - Filtres structurés (objet clé/valeur) ou clause WHERE brute sous forme de chaîne.
+     * @param {Object} [options.where] - Filtres structurés (objet clé/valeur).
      * @param {string[]} [options.groupBy] - Tableau de colonnes ou d'expressions pour grouper les résultats (ex: ["period"]).
      * @param {Array<string|OrderByOption>} [options.orderBy] - Règles de tri des résultats.
      * @param {number} [options.limit] - Limite maximale du nombre de lignes à retourner.
@@ -236,13 +237,19 @@ class Model {
      */
     async find(options = {}) {
         let { select, join } = options;
+        const joins = Array.isArray(join) ? join : join == null ? [] : [join];
+        const firstJoin = joins[0];
+        const dialect = getDialect();
+        const joinClause = joins.map(({ table, on }) =>
+            ` INNER JOIN ${dialect.escape(table)} ON ${buildJoinCondition(on, dialect)}`
+        ).join('');
 
-        if (join && join.table && select) {
+        if (firstJoin && select) {
             select = select.map(item => {
                 if (typeof item === 'string') {
                     if (!item.includes('.')) {
                         if (item.startsWith('name')) {
-                            return `${join.table}.${item}`;
+                            return `${firstJoin.table}.${item}`;
                         }
                         return `${this.name}.${item}`;
                     }
@@ -250,16 +257,13 @@ class Model {
                 return item;
             });
         }
-        let joinClause = "";
-        if (join && join.table && join.on) {
-            joinClause = ` INNER JOIN ${getDialect().escape(join.table)} ON ${join.on}`;
-        }
-
-        const { sql: whereClause, values } = buildQueryParts(options);
-        const query = `SELECT ${buildSelect(select)} FROM ${getDialect().escape(this.name)}${joinClause} ${whereClause}`;
+        const selectValues = [];
+        const selectSql = buildSelect(select, selectValues);
+        const { sql: whereClause, values } = buildQueryParts(options, selectValues.length);
+        const query = `SELECT ${selectSql} FROM ${dialect.escape(this.name)}${joinClause} ${whereClause}`;
 
         try {
-            const rows = await getDialect().execute(getConnexion(), query, values);
+            const rows = await dialect.execute(getConnexion(), query, [...selectValues, ...values]);
 
             if (!rows || rows.length === 0) return [];
 
@@ -297,19 +301,25 @@ class Model {
 
     /**
      * Runs a custom SQL_request query.
-     * @param {string} custom The custom SQL_request query to execute.
+     * @param {string} custom Trusted SQL text with native dialect placeholders.
+     * @param {Array|string} [parameters] Bound parameters, or a legacy error label.
+     * @param {string} [errorName] Optional error label when providing parameters.
      * @returns {Promise<ModelInstance>} A promise that resolves when the query is executed.
      * @throws {Error} Throws an error if query execution fails.
      */
-    async customRequest(custom, custom_err_name = "") {
+    async customRequest(custom, parameters = [], errorName = "") {
+        if (typeof parameters === 'string') {
+            errorName = parameters;
+            parameters = [];
+        }
         try {
-            const rows = await getDialect().execute(getConnexion(), custom);
+            const rows = await getDialect().execute(getConnexion(), custom, parameters);
 
             if (!rows || rows.length === 0) return 0;
 
             return new ModelInstance(this.name, rows[0], this.schema);
         } catch (err) {
-            error(`Error executing query ${custom_err_name}: ${err}`);
+            error(`Error executing query ${errorName}: ${err}`);
             throw err;
         }
     }
@@ -323,9 +333,9 @@ class Model {
      * @throws {Error} Throws an error if the SQL query fails.
      */
     async delete(filter) {
-        const { sql: whereClause, values } = buildQueryParts(filter);
+        const { sql: whereClause, values } = buildDeleteWhere(filter);
 
-        const sql_request = `DELETE FROM ${getDialect().escape(this.name)} WHERE ${whereClause}`;
+        const sql_request = `DELETE FROM ${getDialect().escape(this.name)} ${whereClause}`;
         return new Promise((resolve, reject) => {
             getDialect().execute(getConnexion(), sql_request, values).then((result) => {
                 if (getDialect().getAffectedRows(result) === 0) return resolve(0);

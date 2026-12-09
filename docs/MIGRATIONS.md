@@ -179,6 +179,10 @@ Each applied migration stores:
 
 If an id already exists with a different checksum, execution fails rather than changing migration history silently.
 
+Rollback checks the latest migration in identifier order. When you supply custom identifiers, make them sort in the order you apply the migrations.
+
+PostgreSQL executes schema changes and updates the migration journal in one transaction on a single database connection. MySQL DDL can commit individual statements before a later statement fails.
+
 ## Encrypted migration files
 
 After a successful migration, the desired schema snapshot is also persisted as `schema.snapshot.json`. Applied plans are written as encrypted files named:
@@ -210,7 +214,7 @@ const migration = new Migration({
 });
 ```
 
-Backups are data snapshots, not automatic rollback scripts. Restoration must be handled separately.
+`migration.rollback(id)` reverses the recorded schema operations and restores the saved rows for the tables in the backup.
 
 ## Status and cleanup
 

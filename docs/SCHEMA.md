@@ -165,3 +165,5 @@ amount: {
 ```
 
 `customize` is appended to the generated column definition. Treat it as trusted SQL.
+
+MySQL defaults and `ENUM` labels reject backslashes and NUL characters. The connector uses string literals that work with or without `NO_BACKSLASH_ESCAPES`.

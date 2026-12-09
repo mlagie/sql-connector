@@ -267,7 +267,7 @@ Méthodes principales :
 - `delete(filter)` — suppression ;
 - `dropTable()` — suppression de table ;
 - `generate_uuid(column?)` — génération d'UUID ;
-- `customRequest(sql)` — SQL brut de confiance.
+- `customRequest(sql, paramètres?)` exécute une requête de confiance avec des valeurs liées.
 
 Exemple :
 
@@ -477,7 +477,7 @@ join: {
 }
 ```
 
-L'expression `on` doit être considérée comme du SQL de confiance.
+`on` accepte une égalité entre deux noms de colonnes. Le connecteur valide ces noms et les entoure des guillemets du dialecte avant d’envoyer la requête.
 
 ---
 
@@ -683,7 +683,7 @@ Le builder structuré sépare les identifiants SQL des valeurs :
 - échappement des identifiants ;
 - refus des `WHERE` / `HAVING` sous forme de chaînes brutes.
 
-`customRequest()` reste volontairement une porte d'accès au SQL brut et doit recevoir uniquement du SQL de confiance.
+Le texte SQL passé à `customRequest(sql, paramètres)` doit provenir de votre code. Transmettez les valeurs externes dans le tableau de paramètres, avec `?` pour MySQL et `$1`, `$2`, etc. pour PostgreSQL. Les fragments de schéma fournis dans `customize` doivent eux aussi provenir de code de confiance.
 
 ---
 

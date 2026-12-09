@@ -278,4 +278,4 @@ join: {
 }
 ```
 
-The `on` expression is SQL text and must therefore be trusted.
+`on` accepts an equality between two column names. The connector validates both names and quotes them for the active dialect before sending the query.

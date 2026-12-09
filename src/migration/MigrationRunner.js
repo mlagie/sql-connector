@@ -70,15 +70,15 @@ class MigrationRunner {
         // database never ends up "applied" without its rollback metadata.
         await this.store.writeMigration(plan);
 
-        const run = async () => {
+        const run = async (connection = this.connection) => {
             for (const operation of plan.operations) {
                 const sql = this.sqlForOperation(operation);
-                await this.dialect.execute(this.connection, sql);
+                await this.dialect.execute(connection, sql);
             }
 
-            const now = new Date().toISOString();
+            const now = new Date();
             await this.dialect.execute(
-                this.connection,
+                connection,
                 this.dialect.insertMigration(),
                 [plan.id, plan.checksum, now, now]
             );
@@ -138,12 +138,12 @@ class MigrationRunner {
         if (!backup) throw new Error(`Backup for migration '${id}' was not found. Rollback aborted.`);
 
         const operations = this.buildRollbackOperations(metadata);
-        const run = async () => {
+        const run = async (connection = this.connection) => {
             for (const operation of operations) {
-                await this.dialect.execute(this.connection, this.sqlForOperation(operation));
+                await this.dialect.execute(connection, this.sqlForOperation(operation));
             }
-            await this.restoreBackup(backup);
-            await this.dialect.execute(this.connection, this.dialect.deleteMigration(), [id]);
+            await this.restoreBackup(backup, connection);
+            await this.dialect.execute(connection, this.dialect.deleteMigration(), [id]);
         };
 
         await this.dialect.transaction(this.connection, run);
@@ -185,10 +185,10 @@ class MigrationRunner {
         });
     }
 
-    async restoreBackup(backup) {
+    async restoreBackup(backup, connection = this.connection) {
         for (const [table, rows] of Object.entries(backup.tables || {})) {
             if (!Array.isArray(rows)) throw new Error(`Invalid backup rows for table '${table}'.`);
-            await this.dialect.execute(this.connection, `DELETE FROM ${this.dialect.escape(table)};`);
+            await this.dialect.execute(connection, `DELETE FROM ${this.dialect.escape(table)};`);
             if (rows.length === 0) continue;
 
             const columns = Object.keys(rows[0]);
@@ -196,7 +196,7 @@ class MigrationRunner {
             for (const row of rows) {
                 const values = columns.map(column => getSafe(row, column));
                 const sql = `INSERT INTO ${this.dialect.escape(table)} (${escapedColumns}) VALUES (${this.dialect.placeholders(values.length)});`;
-                await this.dialect.execute(this.connection, sql, values);
+                await this.dialect.execute(connection, sql, values);
             }
         }
     }

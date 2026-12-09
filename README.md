@@ -745,6 +745,8 @@ const rows = await User.find({
 
 The query builder also documents `JoinOption` shapes with `alias` and `type`; however, the current `Model.find()` implementation builds the join from `table` and `on` and emits `INNER JOIN`. Do not rely on `LEFT` / `RIGHT` behavior until the model layer exposes those options end-to-end.
 
+The `on` condition accepts equality between two column names. Each name is validated and quoted for the active dialect.
+
 ---
 
 ## Schema synchronization
@@ -1086,7 +1088,7 @@ The structured query builder is designed to keep identifiers and values separate
 - Identifiers are validated before dialect-specific escaping.
 - Raw `WHERE` / `HAVING` strings are rejected by the structured builder.
 
-`customRequest()` is intentionally outside that protection because it accepts raw SQL. Use it only with trusted query text.
+Pass trusted SQL text to `customRequest(sql, parameters)` and keep external values in the parameter array. Use `?` with MySQL and `$1`, `$2`, and so on with PostgreSQL. Schema fragments supplied through `customize` must also come from trusted code.
 
 ---
 
@@ -1156,6 +1158,8 @@ Security/lint checks:
 ```bash
 npm run security
 ```
+
+Run the [integration smoke project](./examples/integration-smoke/) to install the packed library in a separate Node.js project and verify it against MySQL 8.4 and PostgreSQL 16.
 
 The migration and query behavior is covered by the test suite, including schema differences, destructive-change protection, condition building, null handling, dialect-specific placeholders and encryption utilities.
 

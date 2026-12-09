@@ -1,7 +1,7 @@
 const { error } = require("@mlagie/logger");
 const { getConnexion } = require("../db/connexion");
 const { getSafe, setSafe } = require("../utils/security/safe");
-const { buildQueryParts } = require("../utils/buildQuery/buildQuery");
+const { buildDeleteWhere, buildMutationWhere } = require("../utils/buildQuery/buildQuery");
 const { getDialect } = require("../db/dialects");
 
 /**
@@ -112,7 +112,7 @@ class ModelInstance {
                             setSafe(pkObj, k, getSafe(rec, k));
                         }
                     }
-                    if (Object.keys(pkObj).length > 0) targetCriteria = pkObj;
+                    if (Object.keys(pkObj).length === pkKeys.length) targetCriteria = pkObj;
                 }
             }
             if (!targetCriteria) targetCriteria = rec;
@@ -126,7 +126,7 @@ class ModelInstance {
             targetCriteria = fallbackRec;
         }
 
-        const { sql: whereClause, values: whereValues } = buildQueryParts({ where: targetCriteria }, setKeys.length);
+        const { sql: whereClause, values: whereValues } = buildMutationWhere(targetCriteria, setKeys.length, true);
         values.push(...whereValues);
 
         const sql_request = `UPDATE ${dialect.escape(this._name)} SET ${setClause} ${whereClause}`;
@@ -192,15 +192,15 @@ class ModelInstance {
      * @throws {Error} Throws an error if the deletion fails, or if the current row cannot be identified.
      */
     async delete(filter) {
-        if (filter === undefined) {
-            const criteria = this._getIdentityCriteria();
-            if (!criteria || Object.keys(criteria).length === 0) {
-                throw new Error("Cannot delete: no primary key or record data available to identify the row.");
-            }
-            filter = { where: criteria };
+        const byIdentity = filter === undefined;
+        const criteria = byIdentity ? this._getIdentityCriteria() : filter;
+        if (byIdentity && (!criteria || Object.keys(criteria).length === 0)) {
+            throw new Error("Cannot delete: no primary key or record data available to identify the row.");
         }
 
-        const { sql: whereClause, values } = buildQueryParts(filter);
+        const { sql: whereClause, values } = byIdentity
+            ? buildMutationWhere(criteria, 0, true)
+            : buildDeleteWhere(criteria);
         const sql_request = `DELETE FROM ${getDialect().escape(this._name)} ${whereClause}`;
         const result = await getDialect().execute(getConnexion(), sql_request, values).catch((err) => {
             error(`Error executing query delete: ${err}`);
@@ -212,12 +212,13 @@ class ModelInstance {
 
     /**
      * Runs a custom SQL_request query.
-     * @param {string} custom The custom SQL_request query to execute.
+     * @param {string} custom Trusted SQL text with native dialect placeholders.
+     * @param {Array} [parameters] Bound parameters.
      * @returns {Promise<void>} A promise that resolves when the query is executed.
      * @throws {Error} Throws an error if query execution fails.
      */
-    async customRequest(custom) {
-        const rows = await getDialect().execute(getConnexion(), custom).catch((err) => {
+    async customRequest(custom, parameters = []) {
+        const rows = await getDialect().execute(getConnexion(), custom, parameters).catch((err) => {
             error(`Error executing query: ${err}`);
             throw err;
         });

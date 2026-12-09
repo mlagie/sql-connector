@@ -1,0 +1,8 @@
+{
+  "name": "sql-connector-integration-smoke",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test scenario.js"
+  }
+}

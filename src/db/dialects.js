@@ -1,7 +1,9 @@
 // src/db/dialects.js
 const mysql = require('mysql2');
+const { escapeLiteral: escapePostgresLiteral } = require('pg');
 const { normalizeType } = require("../migration/utils");
 const { getSafe } = require("../utils/security/safe");
+const { schemaInteger } = require("../utils/sql");
 
 // Ta regex de validation existante (ex: /^[a-zA-Z_][a-zA-Z0-9_]*$/)
 const SAFE_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -45,16 +47,29 @@ function isSqlTemporalDefault(defaultValue) {
     return ["CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP()", "NOW", "NOW()"].includes(normalizedValue);
 }
 
-function formatDateDefault(defaultValue, quote) {
-    const formattedDate = defaultValue.toISOString().slice(0, 19).replace("T", " ");
-    return `DEFAULT ${quote}${formattedDate}${quote}`;
+function formatDateDefault(defaultValue) {
+    return `DEFAULT '${defaultValue.toISOString().slice(0, 19).replace("T", " ")}'`;
 }
 
-function formatStringDefault(defaultValue, quote) {
-    const escapedValue = quote === "'"
-        ? String(defaultValue).replace(/'/g, "''")
-        : String(defaultValue).replace(/"/g, '""');
-    return `DEFAULT ${quote}${escapedValue}${quote}`;
+function escapeMysqlSchemaLiteral(value) {
+    if (typeof value !== 'string') throw new TypeError('Schema literals must be strings.');
+    if (value.includes('\\') || value.includes('\0')) {
+        throw new Error('MySQL schema literals cannot contain backslashes or NUL characters.');
+    }
+    return `'${value.replace(/'/g, "''")}'`;
+}
+
+function escapePostgresSchemaLiteral(value) {
+    if (typeof value !== 'string' || value.includes('\0')) {
+        throw new TypeError('PostgreSQL schema literals must be strings without NUL characters.');
+    }
+    return escapePostgresLiteral(value);
+}
+
+function validateQueryArguments(sql, values) {
+    if (typeof sql !== 'string' || !sql.trim() || !Array.isArray(values)) {
+        throw new TypeError('Queries require SQL text and an array of parameters.');
+    }
 }
 
 function formatPostgresDateFormat(format) {
@@ -111,13 +126,19 @@ const dialects = {
         mapType: (fieldType) => getSafe(MYSQL_TYPE_MAP, fieldType),
         // Sécurisé avec ta validation + mysql.escapeId natif
         escape: (identifier) => secureEscape(identifier, (part) => mysql.escapeId(part)),
-        escapeValue: (value) => mysql.escape(value),
+        escapeSchemaLiteral: escapeMysqlSchemaLiteral,
         escapeIdentifierList: (identifiers) => escapeIdentifierList(identifiers),
         getPlaceholder: () => "?",
         tableSuffix: " ENGINE=InnoDB",
         autoIncrement: () => "AUTO_INCREMENT",
         columnType: (type, length) => `${type}${length ? `(${length})` : ""}`,
-        dateFormat: (column, format) => `DATE_FORMAT(${column}, ${dialects.mysql.escapeValue(format)})`,
+        dateFormat: (column, format) => {
+            if (typeof format !== 'string') throw new TypeError('Date format must be a string.');
+            const literal = format.includes('\\') || format.includes('\0')
+                ? `CONVERT(X'${Buffer.from(format).toString('hex')}' USING utf8mb4)`
+                : escapeMysqlSchemaLiteral(format);
+            return `DATE_FORMAT(${column}, ${literal})`;
+        },
         caseInsensitiveLike: (column, placeholder, negate) => `${negate ? "NOT " : ""}LOWER(${column}) LIKE LOWER(${placeholder})`,
         uuidQuery: "SELECT UUID();",
         extractUuid: (rows) => rows?.[0]?.["UUID()"] ?? rows?.["UUID()"],
@@ -129,15 +150,15 @@ const dialects = {
                 if (isDateLikeType(fieldType)) return "DEFAULT CURRENT_TIMESTAMP";
                 return dialects.mysql.formatDefaultSql(defaultValue(), fieldType);
             }
-            if (defaultValue instanceof Date) return formatDateDefault(defaultValue, "\"");
+            if (defaultValue instanceof Date) return formatDateDefault(defaultValue);
             if (isSqlTemporalDefault(defaultValue)) return "DEFAULT CURRENT_TIMESTAMP";
-            if (typeof defaultValue === "string") return formatStringDefault(defaultValue, "\"");
             if (typeof defaultValue === "number" || typeof defaultValue === "bigint") return `DEFAULT ${defaultValue}`;
             if (typeof defaultValue === "boolean") return `DEFAULT ${defaultValue ? 1 : 0}`;
-            if (typeof defaultValue === "object") return formatStringDefault(JSON.stringify(defaultValue), "\"");
-            return formatStringDefault(defaultValue, "\"");
+            const text = typeof defaultValue === "object" ? JSON.stringify(defaultValue) : String(defaultValue);
+            return `DEFAULT ${escapeMysqlSchemaLiteral(text)}`;
         },
         execute: async (conn, sql, values = []) => {
+            validateQueryArguments(sql, values);
             const [rows] = await conn.promise().execute(sql, values);
             return rows;
         },
@@ -150,12 +171,7 @@ const dialects = {
         mapType: (fieldType) => getSafe(POSTGRES_TYPE_MAP, fieldType),
         // Sécurisé avec ta validation + standard ANSI SQL (double-quotes doublées pour l'échappement)
         escape: (identifier) => secureEscape(identifier, (part) => `"${part.replace(/"/g, '""')}"`),  
-        escapeValue: (value) => {
-            if (value === null) return 'NULL';
-            if (typeof value === 'number') return value.toString();
-            if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
-            return `'${String(value).replace(/'/g, "''")}'`;
-        },
+        escapeSchemaLiteral: escapePostgresSchemaLiteral,
         escapeIdentifierList: (identifiers) => escapeIdentifierList(identifiers),
         getPlaceholder: (index) => `$${index + 1}`,
         tableSuffix: "",
@@ -166,7 +182,7 @@ const dialects = {
             return "GENERATED BY DEFAULT AS IDENTITY";
         },
         columnType: (type, length) => `${type}${type === "INT" ? "" : (length ? `(${length})` : "")}`,
-        dateFormat: (column, format) => `TO_CHAR(${column}, ${dialects.postgres.escapeValue(formatPostgresDateFormat(format))})`,
+        dateFormat: (column, format) => `TO_CHAR(${column}, ${escapePostgresSchemaLiteral(formatPostgresDateFormat(format))})`,
         caseInsensitiveLike: (column, placeholder, negate) => `${column} ${negate ? "NOT " : ""}ILIKE ${placeholder}`,
         uuidQuery: "SELECT gen_random_uuid() AS uuid;",
         extractUuid: (rows) => rows?.[0]?.uuid || rows?.uuid,
@@ -178,21 +194,16 @@ const dialects = {
                 if (isDateLikeType(fieldType)) return "DEFAULT CURRENT_TIMESTAMP";
                 return dialects.postgres.formatDefaultSql(defaultValue(), fieldType);
             }
-            if (defaultValue instanceof Date) return formatDateDefault(defaultValue, "'");
+            if (defaultValue instanceof Date) return formatDateDefault(defaultValue);
             if (isSqlTemporalDefault(defaultValue)) return "DEFAULT CURRENT_TIMESTAMP";
-            if (typeof defaultValue === "string") return formatStringDefault(defaultValue, "'");
             if (typeof defaultValue === "number" || typeof defaultValue === "bigint") return `DEFAULT ${defaultValue}`;
             if (typeof defaultValue === "boolean") return `DEFAULT ${defaultValue ? "TRUE" : "FALSE"}`;
-            if (typeof defaultValue === "object") return formatStringDefault(JSON.stringify(defaultValue), "'");
-            return formatStringDefault(defaultValue, "'");
+            const text = typeof defaultValue === "object" ? JSON.stringify(defaultValue) : String(defaultValue);
+            return `DEFAULT ${escapePostgresSchemaLiteral(text)}`;
         },
         execute: async (client, sql, values = []) => {
-            let pgSql = sql;
-            if (sql.includes('?')) {
-                let counter = 1;
-                pgSql = sql.replace(/\?/g, () => `$${counter++}`);
-            }
-            const result = await client.query(pgSql, values);
+            validateQueryArguments(sql, values);
+            const result = await client.query(sql, values);
             const rows = result.rows || [];
             rows.rowCount = result.rowCount;
             return rows;
@@ -207,6 +218,7 @@ const dialects = {
 // and schema migration share one source of truth.
 
 const { quoteIdentifier } = require("../migration/utils");
+const TEMPORAL_DEFAULT = /^(?:CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)(?:\([0-6]?\))?$/i;
 
 class Dialect {
     constructor(name, options = {}) {
@@ -305,11 +317,11 @@ class Dialect {
     }
 
     async transaction(connection, callback) {
-        if (!this.capabilities.transactionalDDL) return callback();
+        if (!this.capabilities.transactionalDDL) return callback(connection);
 
         await this.begin(connection);
         try {
-            const result = await callback();
+            const result = await callback(connection);
             await this.commit(connection);
             return result;
         } catch (error) {
@@ -320,12 +332,6 @@ class Dialect {
         }
     }
 }
-
-module.exports = { Dialect };
-
-
-
-
 
 class MySQLDialect extends Dialect {
     constructor() {
@@ -344,23 +350,30 @@ class MySQLDialect extends Dialect {
     }
 
     execute(connection, sql, values = []) {
-        return connection.promise ? connection.promise().query(sql, values).then(([rows]) => rows)
-            : new Promise((resolve, reject) => {
-                connection.query(sql, values, (error, rows) => error ? reject(error) : resolve(rows));
-            });
+        validateQueryArguments(sql, values);
+        if (connection.promise) {
+            const driver = connection.promise();
+            const result = values.length ? driver.execute(sql, values) : driver.query(sql, values);
+            return result.then(([rows]) => rows);
+        }
+
+        return new Promise((resolve, reject) => {
+            const callback = (error, rows) => error ? reject(error) : resolve(rows);
+            if (values.length) connection.execute(sql, values, callback);
+            else connection.query(sql, values, callback);
+        });
     }
 
     mapType(field) {
         const rawType = normalizeType(field);
         const type = String(rawType || "").toUpperCase();
-        const length = field.length || 255;
 
         switch (type) {
             case "STRING":
             case "VARCHAR":
-                return `VARCHAR(${length})`;
+                return `VARCHAR(${schemaInteger(field.length, 255, 'length')})`;
             case "CHAR":
-                return `CHAR(${length})`;
+                return `CHAR(${schemaInteger(field.length, 255, 'length')})`;
             case "TEXT":
                 return "TEXT";
             case "NUMBER":
@@ -409,13 +422,10 @@ class MySQLDialect extends Dialect {
         if (value === null) return "DEFAULT NULL";
         if (typeof value === "number") return `DEFAULT ${value}`;
         if (typeof value === "boolean") return `DEFAULT ${value ? 1 : 0}`;
-        if (typeof value === "string") {
-            if (/^(CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)\b/i.test(value)) {
-                return `DEFAULT ${value}`;
-            }
-            return `DEFAULT '${value.replace(/'/g, "''")}'`;
+        if (typeof value === "string" && TEMPORAL_DEFAULT.test(value)) {
+            return `DEFAULT ${value}`;
         }
-        return `DEFAULT '${String(value).replace(/'/g, "''")}'`;
+        return `DEFAULT ${escapeMysqlSchemaLiteral(String(value))}`;
     }
 
     columnDefinition(name, field) {
@@ -425,8 +435,11 @@ class MySQLDialect extends Dialect {
 
         let sql = `${this.escape(name)} ${this.mapType(field)}`;
 
-        if (field.required || field.primary_key) sql += " NOT NULL";
-        if (field.default !== undefined) sql += ` ${this.defaultSql(field.default, field)}`;
+        const notNull = field.required || field.primary_key;
+        if (notNull) sql += " NOT NULL";
+        if (field.default !== undefined && !(notNull && field.default === null)) {
+            sql += ` ${this.defaultSql(field.default, field)}`;
+        }
         if (field.unique) sql += " UNIQUE";
         if (field.auto_increment) sql += " AUTO_INCREMENT";
         if (field.primary_key) sql += " PRIMARY KEY";
@@ -547,7 +560,38 @@ class PostgreSQLDialect extends Dialect {
         return `$${index + 1}`;
     }
 
+    async begin(connection) {
+        await this.execute(connection, 'BEGIN');
+    }
+
+    async commit(connection) {
+        await this.execute(connection, 'COMMIT');
+    }
+
+    async rollback(connection) {
+        await this.execute(connection, 'ROLLBACK');
+    }
+
+    async transaction(connection, callback) {
+        // A pool may choose a different PostgreSQL session for each query.
+        if (typeof connection.connect !== 'function' || typeof connection.totalCount !== 'number') {
+            return super.transaction(connection, callback);
+        }
+
+        const client = await connection.connect();
+        let releaseError;
+        try {
+            return await super.transaction(client, callback);
+        } catch (error) {
+            releaseError = error;
+            throw error;
+        } finally {
+            client.release(releaseError);
+        }
+    }
+
     execute(connection, sql, values = []) {
+        validateQueryArguments(sql, values);
         if (typeof connection.query === "function") {
             return connection.query(sql, values).then(result => result.rows);
         }
@@ -557,17 +601,16 @@ class PostgreSQLDialect extends Dialect {
     mapType(field) {
         const rawType = normalizeType(field);
         const type = String(rawType || "").toUpperCase();
-        const length = field.length || 255;
 
         switch (type) {
             case "STRING":
             case "VARCHAR":
             case "CHARACTER VARYING":
-                return `VARCHAR(${length})`;
+                return `VARCHAR(${schemaInteger(field.length, 255, 'length')})`;
             case "CHAR":
             case "BPCHAR":
             case "CHARACTER":
-                return `CHAR(${length})`;
+                return `CHAR(${schemaInteger(field.length, 255, 'length')})`;
             case "TEXT":
                 return "TEXT";
             case "NUMBER":
@@ -621,20 +664,17 @@ class PostgreSQLDialect extends Dialect {
         if (value === null) return "DEFAULT NULL";
         if (typeof value === "number") return `DEFAULT ${value}`;
         if (typeof value === "boolean") return `DEFAULT ${value ? "TRUE" : "FALSE"}`;
-        if (typeof value === "string") {
-            if (/^(CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)\b/i.test(value)) {
-                return `DEFAULT ${value}`;
-            }
-            return `DEFAULT '${value.replace(/'/g, "''")}'`;
+        if (typeof value === "string" && TEMPORAL_DEFAULT.test(value)) {
+            return `DEFAULT ${value}`;
         }
         if (typeof value === "object") {
             const json = JSON.stringify(value);
             if (json === undefined) {
                 throw new Error("PostgreSQL JSON defaults must be serializable.");
             }
-            return `DEFAULT '${json.replace(/'/g, "''")}'`;
+            return `DEFAULT ${escapePostgresSchemaLiteral(json)}`;
         }
-        return `DEFAULT '${String(value).replace(/'/g, "''")}'`;
+        return `DEFAULT ${escapePostgresSchemaLiteral(String(value))}`;
     }
 
     columnDefinition(name, field) {
@@ -692,10 +732,9 @@ class PostgreSQLDialect extends Dialect {
 
         const isIdentity = field.auto_increment ||
             (typeof field.customize === "string" && /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i.test(field.customize));
-        if (field.default === undefined && !isIdentity) {
-            clauses.push(`ALTER COLUMN ${this.escape(name)} DROP DEFAULT`);
-        } else if (field.default !== undefined && !isIdentity) {
-            clauses.push(`ALTER COLUMN ${this.escape(name)} SET ${this.defaultSql(field.default)}`);
+        if (!isIdentity) {
+            const defaultClause = field.default == null ? 'DROP DEFAULT' : `SET ${this.defaultSql(field.default)}`;
+            clauses.push(`ALTER COLUMN ${this.escape(name)} ${defaultClause}`);
         }
 
         return `ALTER TABLE ${this.escape(table)} ${clauses.join(", ")};`;

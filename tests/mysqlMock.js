@@ -24,6 +24,7 @@ jest.mock('mysql2', () => {
 });
 
 jest.mock('pg', () => ({
+    ...jest.requireActual('pg'),
     Pool: jest.fn(() => mockPgPool)
 }));
 
