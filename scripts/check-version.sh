@@ -1,17 +1,37 @@
 #!/bin/bash
+set -euo pipefail
 
-# 1. Extraire le nom et la version du ./package.json à l'aide de jq
-PACKAGE_NAME=$(jq -r '.name' ./package.json)
-LOCAL_VERSION=$(jq -r '.version' ./package.json)
+PACKAGE_NAME=$(jq -er '.name' ./package.json)
+LOCAL_VERSION=$(jq -er '.version' ./package.json)
 
 echo "[INFO] Vérification de la version pour $PACKAGE_NAME..."
 
-# 2. Récupérer la dernière version sur npm (redirige les erreurs 404 si le package est nouveau)
-REMOTE_VERSION=$(npm view "$PACKAGE_NAME" version 2>/dev/null)
+# Une version dépréciée peut figurer dans le registre sans porter le tag latest.
+if ! REGISTRY=$(npm view "$PACKAGE_NAME" dist-tags versions --json); then
+    if jq -e '.error.code == "E404"' <<< "$REGISTRY" > /dev/null; then
+        echo "Le package est absent du registre npm."
+        exit 0
+    fi
+    echo "Impossible de vérifier les versions sur npm." >&2
+    exit 1
+fi
 
-# Si le package n'existe pas encore sur npm
+if ! REGISTRY=$(jq -ce '
+    if type == "array" and length == 1 then .[0] else . end
+    | select(type == "object" and (.versions | type == "array"))
+' <<< "$REGISTRY"); then
+    echo "Liste des versions npm invalide." >&2
+    exit 1
+fi
+
+if jq -e --arg version "$LOCAL_VERSION" '.versions | index($version) != null' <<< "$REGISTRY" > /dev/null; then
+    echo "La version $LOCAL_VERSION a déjà été publiée sur npm. Choisissez un nouveau numéro de version." >&2
+    exit 1
+fi
+
+REMOTE_VERSION=$(jq -r '."dist-tags".latest // empty' <<< "$REGISTRY")
 if [ -z "$REMOTE_VERSION" ]; then
-    echo "Le package n'a jamais été publié sur npm. Première publication autorisée."
+    echo "Le package n'a pas de tag latest et la version $LOCAL_VERSION est disponible."
     exit 0
 fi
 
