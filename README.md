@@ -1159,6 +1159,8 @@ Security/lint checks:
 npm run security
 ```
 
+Run the [integration smoke project](./examples/integration-smoke/) to install the packed library in a separate Node.js project and verify it against MySQL 8.4 and PostgreSQL 16.
+
 The migration and query behavior is covered by the test suite, including schema differences, destructive-change protection, condition building, null handling, dialect-specific placeholders and encryption utilities.
 
 ---

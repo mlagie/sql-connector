@@ -1,0 +1,29 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: connector_smoke
+      MYSQL_USER: connector
+      MYSQL_PASSWORD: connector_test
+      MYSQL_ROOT_PASSWORD: root_test
+    ports:
+      - '127.0.0.1::3306'
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '--silent']
+      interval: 2s
+      timeout: 3s
+      retries: 45
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: connector_smoke
+      POSTGRES_USER: connector
+      POSTGRES_PASSWORD: connector_test
+    ports:
+      - '127.0.0.1::5432'
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'connector', '-d', 'connector_smoke']
+      interval: 2s
+      timeout: 3s
+      retries: 45

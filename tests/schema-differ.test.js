@@ -4,6 +4,29 @@ const {
 const { DestructiveMigrationError } = require("../src/migration/errors");
 
 describe("SchemaDiffer", () => {
+    test('treats a numeric catalog default as equivalent to the model default', () => {
+        const desired = { tables: { members: { columns: { points: { type: 'Number', default: 0 } } } } };
+        const current = { tables: { members: { columns: { points: { type: 'integer', default: '0' } } } } };
+
+        expect(new SchemaDiffer().diff(desired, current)).toEqual([]);
+    });
+
+    test('ignores catalog decimal padding without rounding distinct defaults', () => {
+        const snapshot = (type, value) => ({ tables: { items: { columns: { price: { type, default: value } } } } });
+        const differ = new SchemaDiffer();
+
+        expect(differ.diff(snapshot('Decimal', 1.5), snapshot('numeric', '1.50'))).toEqual([]);
+        expect(differ.diff(snapshot('decimal', '9007199254740993'), snapshot('decimal', '9007199254740992')))
+            .toEqual([expect.objectContaining({ type: 'alterColumn', column: 'price' })]);
+    });
+
+    test('allows a previously applied column rename to remain in the model', () => {
+        const desired = { tables: { members: { columns: { display_label: { type: 'String', oldname: 'label' } } } } };
+        const current = { tables: { members: { columns: { display_label: { type: 'varchar' } } } } };
+
+        expect(new SchemaDiffer().diff(desired, current)).toEqual([]);
+    });
+
     test("renames a table using model oldname metadata without dropping it", () => {
         const desired = {
             version: 1,

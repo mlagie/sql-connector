@@ -24,6 +24,7 @@ function normalizeType(type) {
         float: "float",
         double: "float",
         double_precision: "float",
+        numeric: "decimal",
 
         date: "date",
         datetime: "datetime",
@@ -38,12 +39,28 @@ function normalizeType(type) {
     return getSafe(aliases, value) || value;
 }
 
+const NUMERIC_TYPES = new Set(['integer', 'bigint', 'smallint', 'decimal', 'float', 'real']);
+
+function normalizeNumericDefault(value, type) {
+    if (!NUMERIC_TYPES.has(type) || (typeof value !== 'number' && typeof value !== 'string')) return value;
+    const text = String(value);
+    const decimal = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(text);
+    if (!decimal) return text;
+
+    const [, sign, integral, fraction = ''] = decimal;
+    const whole = integral.replace(/^0+(?=\d)/, '');
+    const tail = fraction.replace(/0+$/, '');
+    const negative = sign === '-' && (whole !== '0' || tail) ? '-' : '';
+    return negative + whole + (tail ? `.${tail}` : '');
+}
+
 function normalizeField(field) {
+    const type = normalizeType(field.type);
     return {
-        type: normalizeType(field.type),
+        type,
         length: field.length ?? null,
         required: Boolean(field.required || field.primary_key),
-        default: field.default ?? null,
+        default: normalizeNumericDefault(field.default ?? null, type),
         unique: Boolean(field.unique),
         auto_increment: Boolean(field.auto_increment) ||
             (typeof field.customize === "string" && /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i.test(field.customize)),
@@ -133,6 +150,7 @@ class SchemaDiffer {
                 }
 
                 if (!getSafe(currentColumns, oldName)) {
+                    if (getSafe(currentColumns, newName)) continue;
                     throw new Error(
                         `Column '${oldName}' specified by oldname for '${tableName}.${newName}' does not exist.`
                     );

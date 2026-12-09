@@ -135,7 +135,8 @@ describe("applying migrations", () => {
         );
         const insert = migrationQueries.at(-1);
         const appliedAt = insert[1][2];
-        expect(new Date(appliedAt).toISOString()).toBe(appliedAt);
+        expect(appliedAt).toBeInstanceOf(Date);
+        expect(Number.isFinite(appliedAt.getTime())).toBe(true);
         expect(migrationQueries).toEqual([
             [renameAccountsSql, []],
             [addEmailSql, []],

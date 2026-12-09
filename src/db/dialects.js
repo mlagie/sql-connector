@@ -317,11 +317,11 @@ class Dialect {
     }
 
     async transaction(connection, callback) {
-        if (!this.capabilities.transactionalDDL) return callback();
+        if (!this.capabilities.transactionalDDL) return callback(connection);
 
         await this.begin(connection);
         try {
-            const result = await callback();
+            const result = await callback(connection);
             await this.commit(connection);
             return result;
         } catch (error) {
@@ -435,8 +435,11 @@ class MySQLDialect extends Dialect {
 
         let sql = `${this.escape(name)} ${this.mapType(field)}`;
 
-        if (field.required || field.primary_key) sql += " NOT NULL";
-        if (field.default !== undefined) sql += ` ${this.defaultSql(field.default, field)}`;
+        const notNull = field.required || field.primary_key;
+        if (notNull) sql += " NOT NULL";
+        if (field.default !== undefined && !(notNull && field.default === null)) {
+            sql += ` ${this.defaultSql(field.default, field)}`;
+        }
         if (field.unique) sql += " UNIQUE";
         if (field.auto_increment) sql += " AUTO_INCREMENT";
         if (field.primary_key) sql += " PRIMARY KEY";
@@ -555,6 +558,36 @@ class PostgreSQLDialect extends Dialect {
 
     placeholder(index) {
         return `$${index + 1}`;
+    }
+
+    async begin(connection) {
+        await this.execute(connection, 'BEGIN');
+    }
+
+    async commit(connection) {
+        await this.execute(connection, 'COMMIT');
+    }
+
+    async rollback(connection) {
+        await this.execute(connection, 'ROLLBACK');
+    }
+
+    async transaction(connection, callback) {
+        // A pool may choose a different PostgreSQL session for each query.
+        if (typeof connection.connect !== 'function' || typeof connection.totalCount !== 'number') {
+            return super.transaction(connection, callback);
+        }
+
+        const client = await connection.connect();
+        let releaseError;
+        try {
+            return await super.transaction(client, callback);
+        } catch (error) {
+            releaseError = error;
+            throw error;
+        } finally {
+            client.release(releaseError);
+        }
     }
 
     execute(connection, sql, values = []) {
@@ -699,10 +732,9 @@ class PostgreSQLDialect extends Dialect {
 
         const isIdentity = field.auto_increment ||
             (typeof field.customize === "string" && /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i.test(field.customize));
-        if (field.default === undefined && !isIdentity) {
-            clauses.push(`ALTER COLUMN ${this.escape(name)} DROP DEFAULT`);
-        } else if (field.default !== undefined && !isIdentity) {
-            clauses.push(`ALTER COLUMN ${this.escape(name)} SET ${this.defaultSql(field.default)}`);
+        if (!isIdentity) {
+            const defaultClause = field.default == null ? 'DROP DEFAULT' : `SET ${this.defaultSql(field.default)}`;
+            clauses.push(`ALTER COLUMN ${this.escape(name)} ${defaultClause}`);
         }
 
         return `ALTER TABLE ${this.escape(table)} ${clauses.join(", ")};`;
