@@ -1181,3 +1181,5 @@ The migration and query behavior is covered by the test suite, including schema 
 ## License
 
 MIT — see [LICENSE](./LICENSE).
+
+[Independent databases and transactions](docs/DATABASE.md)

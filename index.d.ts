@@ -826,6 +826,30 @@ export class Schema<TSchema extends SchemaDict = SchemaDict> {
     schema: TSchema;
 }
 
+/** Result of a parameterized SQL statement. */
+export interface DatabaseResult<Row = Record<string, unknown>> {
+    rows: Row[];
+    rowCount: number | null;
+    command?: string;
+    insertId?: number;
+}
+
+/** A reserved connection, valid only during its callback. */
+export interface DatabaseSession {
+    query<Row = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<DatabaseResult<Row>>;
+    transaction<T>(callback: (session: DatabaseSession) => Promise<T>): Promise<T>;
+}
+
+/** Independent database pool. SQL syntax and placeholders are dialect-specific. */
+export interface Database {
+    query<Row = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<DatabaseResult<Row>>;
+    withConnection<T>(callback: (session: DatabaseSession) => Promise<T>): Promise<T>;
+    transaction<T>(callback: (session: DatabaseSession) => Promise<T>): Promise<T>;
+    close(): Promise<void>;
+}
+
+export function createDatabase(config: PoolOptions, dialect?: 'mysql' | 'postgres'): Database;
+
 /**
  * Establishes a database connection.
  *

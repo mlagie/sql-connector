@@ -734,3 +734,5 @@ npm run security
 ## Licence
 
 MIT — voir [LICENSE](../../LICENSE).
+
+[Bases indépendantes et transactions](BASES_ET_TRANSACTIONS.md)
